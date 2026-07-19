@@ -2,15 +2,19 @@
 @source "**/*.{svelte,ts}";
 
 @theme {
-  --color-primary: #1a1a2e;
-  --color-primary-hover: #16213e;
-  --color-muted: #888;
-  --color-text: #1a1a2e;
-  --color-text-secondary: #555;
-  --color-border-light: #e0e0e0;
-  --color-surface: #fafafa;
-  --color-surface-card: #fff;
-  --color-btn-stop: #e0e0e0;
-  --color-btn-stop-hover: #ccc;
-  --color-btn-stop-text: #333;
+  --color-surface: #0d0d1a;
+  --color-surface-card: #1a1a2e;
+  --color-primary: #7c6aff;
+  --color-primary-hover: #6a58e8;
+  --color-primary-subtle: rgba(124, 106, 255, 0.12);
+  --color-text: #e8e8f0;
+  --color-text-secondary: #9a9ab0;
+  --color-muted: #6a6a80;
+  --color-border-light: #2a2a3e;
+  --color-btn-stop: #2a2a3e;
+  --color-btn-stop-hover: #3a3a4e;
+  --color-btn-stop-text: #ccc;
+  --color-success: #4ade80;
+  --color-warning: #fbbf24;
+  --color-error: #f87171;
 }

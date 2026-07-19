@@ -1,4 +1,21 @@
+import { env } from "@huggingface/transformers";
 import { KokoroTTS } from "kokoro-js";
+
+// ── ONNX Runtime config: use local WASM files instead of CDN ──
+// Browser extensions block dynamic imports from CDN (CSP).
+// Point wasmPaths to extension-bundled ort files in public/ort/.
+try {
+  const ortUrl = (browser.runtime as any).getURL("ort/");
+  env.backends.onnx = {
+    ...env.backends?.onnx,
+    wasm: {
+      ...(env.backends?.onnx as any)?.wasm,
+      wasmPaths: ortUrl,
+    },
+  };
+} catch {
+  // Not in extension context (e.g. tests), use defaults
+}
 
 // ── Types ────────────────────────────────────────────────
 export type PlaybackState =
@@ -109,7 +126,84 @@ function cleanupAudio() {
   _totalDuration = 0;
 }
 
+// ── Storage helpers for cross-context progress ───────────
+const STORAGE_KEY = "goberi:model-status";
+type PersistedStatus =
+  | { status: "not-started" }
+  | { status: "downloading"; percent: number; loaded: number; total: number }
+  | { status: "ready" }
+  | { status: "error" };
+
+async function persistStatus(s: PersistedStatus): Promise<void> {
+  try {
+    await browser.storage.local.set({ [STORAGE_KEY]: s });
+  } catch {
+    /* background may not have full API in some contexts */
+  }
+}
+
+/** Read the persisted model download status (shared between scripts). */
+export async function getModelStatus(): Promise<PersistedStatus> {
+  try {
+    const result = await browser.storage.local.get(STORAGE_KEY);
+    return (
+      ((result as any)[STORAGE_KEY] as PersistedStatus) ?? {
+        status: "not-started",
+      }
+    );
+  } catch {
+    return { status: "not-started" };
+  }
+}
+
 // ── Public API ───────────────────────────────────────────
+
+/**
+ * Preload the model on extension startup (called from background.ts).
+ * Progress is persisted to storage so the popup can show it.
+ */
+export async function initBackgroundDownload(): Promise<void> {
+  if (model) return;
+  await persistStatus({
+    status: "downloading",
+    percent: 0,
+    loaded: 0,
+    total: 0,
+  });
+  try {
+    model = await KokoroTTS.from_pretrained(
+      "onnx-community/Kokoro-82M-v1.0-ONNX",
+      {
+        dtype: "q8",
+        device: "wasm",
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        progress_callback: (data: any) => {
+          if (data.status === "progress" && data.total > 0) {
+            const pct = (data.loaded / data.total) * 100;
+            persistStatus({
+              status: "downloading",
+              percent: pct,
+              loaded: data.loaded,
+              total: data.total,
+            });
+            modelLoadCbs.forEach((cb) =>
+              cb({ loaded: data.loaded, total: data.total, percent: pct }),
+            );
+          }
+        },
+      },
+    );
+    _state = "idle";
+    stateCbs.forEach((cb) => cb("idle"));
+    await persistStatus({ status: "ready" });
+  } catch (err) {
+    console.error("Failed to load TTS model:", err);
+    _state = "idle";
+    stateCbs.forEach((cb) => cb("idle"));
+    await persistStatus({ status: "error" });
+    throw err;
+  }
+}
 
 /** Load the Kokoro TTS model (lazy – cached after first call). */
 export async function loadModel(): Promise<void> {
@@ -124,24 +218,28 @@ export async function loadModel(): Promise<void> {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         progress_callback: (data: any) => {
           if (data.status === "progress" && data.total > 0) {
+            const pct = (data.loaded / data.total) * 100;
+            persistStatus({
+              status: "downloading",
+              percent: pct,
+              loaded: data.loaded,
+              total: data.total,
+            });
             modelLoadCbs.forEach((cb) =>
-              cb({
-                loaded: data.loaded,
-                total: data.total,
-                percent: (data.loaded / data.total) * 100,
-              }),
+              cb({ loaded: data.loaded, total: data.total, percent: pct }),
             );
           }
         },
       },
     );
-    // Reset state to idle after loading — user still needs to press Play
     _state = "idle";
     stateCbs.forEach((cb) => cb("idle"));
+    await persistStatus({ status: "ready" });
   } catch (err) {
     console.error("Failed to load TTS model:", err);
     _state = "idle";
     stateCbs.forEach((cb) => cb("idle"));
+    await persistStatus({ status: "error" });
     throw err;
   }
 }
