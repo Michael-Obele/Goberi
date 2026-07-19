@@ -26,6 +26,7 @@
     "wxt": "^0.20.27"
   },
   "dependencies": {
-    "@lucide/svelte": "^1.25.0"
+    "@lucide/svelte": "^1.25.0",
+    "kokoro-js": "^1.2.1"
   }
 }
