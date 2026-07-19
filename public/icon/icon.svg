@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="title desc">
+  <title id="title">Goberi — the reading ear</title>
+  <desc id="desc">A stylized ear beside lines of text that double as sound waves. From Kalabari: goo (read) + beri (ear).</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#26325e"/>
+      <stop offset="1" stop-color="#121a33"/>
+    </linearGradient>
+  </defs>
+
+  <!-- App-icon rounded square -->
+  <rect width="128" height="128" rx="28" fill="url(#bg)"/>
+
+  <!-- beri · the ear -->
+  <!-- Solid color because ImageMagick 6 MSVG can't render stroke="url(#gradient)" -->
+  <g transform="translate(-0.4 23.2) scale(3.4)" fill="none" stroke="#f5a623"
+     stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M6 8.5a6.5 6.5 0 1 1 13 0c0 6-6 6-6 10a3.5 3.5 0 1 1-7 0"/>
+    <path d="M15 8.5a2.5 2.5 0 0 0-5 0v1a2 2 0 1 1 0 4"/>
+  </g>
+
+  <!-- goo · lines of text, doubling as sound waves -->
+  <g stroke="#ffedd5" stroke-width="8" stroke-linecap="round">
+    <line x1="78" y1="46" x2="106" y2="46"/>
+    <line x1="78" y1="64" x2="97" y2="64"/>
+    <line x1="78" y1="82" x2="102" y2="82"/>
+  </g>
+</svg>
