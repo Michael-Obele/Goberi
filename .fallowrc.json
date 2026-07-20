@@ -1,0 +1,27 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "entry": [
+    "src/entrypoints/background.ts",
+    "src/entrypoints/content.ts",
+    "src/entrypoints/popup/index.html",
+    "wxt.config.ts"
+  ],
+  "ignorePatterns": [
+    ".wxt/**",
+    ".output/**",
+    "node_modules/**",
+    "public/ort/**",
+    "bun.lock",
+    "firefox-tts-reader/**"
+  ],
+  "ignoreExportsUsedInFile": true,
+  "ignoreDependencies": [
+    "@tsconfig/svelte",
+    "@wxt-dev/module-svelte",
+    "tslib"
+  ],
+  "rules": {
+    "unused-files": "warn",
+    "unused-exports": "warn"
+  }
+}

@@ -1,22 +1,27 @@
 import { env } from "@huggingface/transformers";
 import { KokoroTTS } from "kokoro-js";
 
-// ── ONNX Runtime config: use local WASM files instead of CDN ──
-// Browser extensions block dynamic imports from CDN (CSP).
-// Point wasmPaths to extension-bundled ort files in public/ort/.
-try {
-  const ortUrl = (browser.runtime as any).getURL("ort/");
-  env.backends.onnx = {
-    ...env.backends?.onnx,
-    wasm: {
-      ...(env.backends?.onnx as any)?.wasm,
-      wasmPaths: ortUrl,
-    },
-  };
-} catch {
-  // Not in extension context (e.g. tests), use defaults
-}
+// ── Config ──────────────────────────────────────────────
+// WASM runtime: must be local (CSP blocks dynamic import() from CDN).
+// Model weights: downloaded via fetch() to IndexedDB cache (one-time).
+// Fetch IS allowed in extensions, so we let transformers.js handle model caching.
 
+/**
+ * Apply WASM path config to ONNX Runtime.
+ * Must be called AFTER transformers.js finishes init (it overwrites
+ * env.backends.onnx = ONNX_ENV at module load time).
+ */
+function configureWasmPaths(): void {
+  try {
+    const ortUrl = (browser.runtime as any).getURL("ort/");
+    if (env.backends?.onnx) {
+      (env.backends.onnx as any).wasm ??= {};
+      (env.backends.onnx as any).wasm.wasmPaths = ortUrl;
+    }
+  } catch {
+    // Not in extension context
+  }
+}
 // ── Types ────────────────────────────────────────────────
 export type PlaybackState =
   | "idle"
@@ -75,9 +80,6 @@ export function onProgress(cb: ProgressCb): () => void {
 export function onModelLoadProgress(cb: ModelLoadCb): () => void {
   modelLoadCbs.add(cb);
   return () => modelLoadCbs.delete(cb);
-}
-export function getState(): PlaybackState {
-  return _state;
 }
 
 function setState(s: PlaybackState) {
@@ -171,6 +173,7 @@ export async function initBackgroundDownload(): Promise<void> {
     total: 0,
   });
   try {
+    configureWasmPaths();
     model = await KokoroTTS.from_pretrained(
       "onnx-community/Kokoro-82M-v1.0-ONNX",
       {
@@ -210,6 +213,7 @@ export async function loadModel(): Promise<void> {
   if (model) return;
   setState("loading-model");
   try {
+    configureWasmPaths();
     model = await KokoroTTS.from_pretrained(
       "onnx-community/Kokoro-82M-v1.0-ONNX",
       {
@@ -242,14 +246,6 @@ export async function loadModel(): Promise<void> {
     await persistStatus({ status: "error" });
     throw err;
   }
-}
-
-/** List available voices from the loaded model. */
-export async function listVoices(): Promise<string[]> {
-  if (!model) await loadModel();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  model!.list_voices();
-  return Object.keys((model as any).voices);
 }
 
 /**
