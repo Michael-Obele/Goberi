@@ -100,41 +100,30 @@ bun run zip:firefox       # Create AMO-ready zip
 
 ## Architecture
 
+The TTS pipeline runs in different contexts depending on the browser, from a single codebase:
+
+- **Chrome MV3 (109+):** Service worker is a thin port router. TTS host lives in an offscreen document — Chrome MV3 service workers cannot do dynamic `import()` ([W3C ServiceWorker#1356](https://github.com/w3c/ServiceWorker/issues/1356)), which the ONNX runtime needs.
+- **Firefox MV2:** Service worker / background page is the TTS host directly (background pages allow dynamic `import()`).
+
 ```
-┌─────────────────────────────────────────────────────────┐
-│  Goberi Extension                                        │
-│                                                          │
-│  Popup (Svelte 5)          ──── messaging ───►  Content  │
-│  • Play/pause/stop                           Script      │
-│  • Speed control                   │          │          │
-│  • Voice selector                  │     Extracts text   │
-│                                    │     via Readability │
-│  Background (SW)                   │                     │
-│  • Context menu handler            │                     │
-│  • State management                ▼                     │
-│                          ┌──────────────────┐            │
-│                          │  TTS Engine       │            │
-│                          │  kokoro-js ONNX   │            │
-│                          │  or Web Speech API│            │
-│                          └──────────────────┘            │
-│                                   │                      │
-│                                   ▼                      │
-│                          Audio output                    │
-└─────────────────────────────────────────────────────────┘
+Popup (Svelte 5)          Port "goberi:tts" ──► SW (router) ── Port "goberi:tts-host" ──► Offscreen host
+ ── or on Firefox MV2 ──  Popup ◄──► SW (host)
 ```
+
+The popup UI is unchanged. The model is loaded once, cached in IndexedDB by `@huggingface/transformers`, and reused across popup open/close cycles. See [`docs/plans/2026-07-21-offscreen-document-tts-architecture-design.md`](docs/plans/2026-07-21-offscreen-document-tts-architecture-design.md) for the full rationale.
 
 ### Why WXT + Svelte (Not SvelteKit)
 
 This is a browser extension, not a web app. SvelteKit is designed for full web applications with SSR, routing, and server endpoints — none of which apply here. **WXT** provides the extension framework (manifest generation, cross-browser builds, HMR), and **Svelte 5** provides the reactive UI layer. It's the same pattern as using Svelte with Vite, not SvelteKit.
 
-### TTS Engine Layers
+### TTS Engine
 
 | Layer             | Quality                       | Download | Offline | When Used                              |
 | ----------------- | ----------------------------- | -------- | ------- | -------------------------------------- |
-| Kokoro-82M (ONNX) | ⭐⭐⭐⭐⭐                    | ~86MB    | ✅      | Default on Linux, available everywhere |
+| Kokoro-82M (ONNX) | ⭐⭐⭐⭐⭐                    | ~86MB    | ✅      | Default (all platforms)                |
 | Web Speech API    | ⭐ (Linux) / ⭐⭐⭐⭐ (macOS) | 0MB      | ✅      | Fallback / macOS preferred             |
 
-The extension uses Kokoro by default on Linux (bypassing speech-dispatcher) and offers Web Speech as a lighter alternative on platforms where it sounds good.
+Kokoro is the default. Web Speech API is a lighter alternative on macOS where built-in voices are good.
 
 ## The Name
 
