@@ -1,26 +1,30 @@
-import { env } from "@huggingface/transformers";
-import { KokoroTTS } from "kokoro-js";
+import { env, KokoroTTS } from "kokoro-js";
 
 // ── Config ──────────────────────────────────────────────
-// WASM runtime: must be local (CSP blocks dynamic import() from CDN).
-// Model weights: downloaded via fetch() to IndexedDB cache (one-time).
-// Fetch IS allowed in extensions, so we let transformers.js handle model caching.
-
-/**
- * Apply WASM path config to ONNX Runtime.
- * Must be called AFTER transformers.js finishes init (it overwrites
- * env.backends.onnx = ONNX_ENV at module load time).
- */
-function configureWasmPaths(): void {
-  try {
-    const ortUrl = (browser.runtime as any).getURL("ort/");
-    if (env.backends?.onnx) {
-      (env.backends.onnx as any).wasm ??= {};
-      (env.backends.onnx as any).wasm.wasmPaths = ortUrl;
-    }
-  } catch {
-    // Not in extension context
-  }
+// ONNX Runtime is bootstrapped by kokoro-js via the nested
+// @huggingface/transformers v3.8.1 it ships. That module sets
+// `ONNX_ENV.wasm.wasmPaths` to a jsDelivr CDN URL at import time. The
+// extension has no host permission for that CDN, so the dynamic
+// `import(".../ort-wasm-simd-threaded.jsep.mjs")` fails with
+// "no available backend found".
+//
+// kokoro-js re-exports a tiny `env` proxy whose `wasmPaths` setter writes
+// directly to the *nested* ORT env — the one actually used. Setting it here
+// at module load (before KokoroTTS.from_pretrained) overrides the CDN
+// default and points the runtime at the local copy of the WASM files
+// served from /ort (declared web_accessible_resources in wxt.config.ts).
+{
+  // browser.runtime.getURL is typed for known public paths; `ort/` is a
+  // public/ directory added by WXT so the strict template-literal type
+  // rejects it. Bypass via a one-line cast.
+  const localOrtUrl = (
+    browser.runtime as unknown as { getURL(p: string): string }
+  ).getURL("ort/");
+  // `env.wasmPaths` accepts a directory URL string (ORT appends the file
+  // names itself) or a record mapping ORT file basenames to URLs. We pass
+  // a directory string for forward-compat with any other ORT file the
+  // runtime might try to fetch.
+  (env as { wasmPaths: string }).wasmPaths = localOrtUrl;
 }
 // ── Types ────────────────────────────────────────────────
 export type PlaybackState =
@@ -160,60 +164,11 @@ export async function getModelStatus(): Promise<PersistedStatus> {
 
 // ── Public API ───────────────────────────────────────────
 
-/**
- * Preload the model on extension startup (called from background.ts).
- * Progress is persisted to storage so the popup can show it.
- */
-export async function initBackgroundDownload(): Promise<void> {
-  if (model) return;
-  await persistStatus({
-    status: "downloading",
-    percent: 0,
-    loaded: 0,
-    total: 0,
-  });
-  try {
-    configureWasmPaths();
-    model = await KokoroTTS.from_pretrained(
-      "onnx-community/Kokoro-82M-v1.0-ONNX",
-      {
-        dtype: "q8",
-        device: "wasm",
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        progress_callback: (data: any) => {
-          if (data.status === "progress" && data.total > 0) {
-            const pct = (data.loaded / data.total) * 100;
-            persistStatus({
-              status: "downloading",
-              percent: pct,
-              loaded: data.loaded,
-              total: data.total,
-            });
-            modelLoadCbs.forEach((cb) =>
-              cb({ loaded: data.loaded, total: data.total, percent: pct }),
-            );
-          }
-        },
-      },
-    );
-    _state = "idle";
-    stateCbs.forEach((cb) => cb("idle"));
-    await persistStatus({ status: "ready" });
-  } catch (err) {
-    console.error("Failed to load TTS model:", err);
-    _state = "idle";
-    stateCbs.forEach((cb) => cb("idle"));
-    await persistStatus({ status: "error" });
-    throw err;
-  }
-}
-
 /** Load the Kokoro TTS model (lazy – cached after first call). */
 export async function loadModel(): Promise<void> {
   if (model) return;
   setState("loading-model");
   try {
-    configureWasmPaths();
     model = await KokoroTTS.from_pretrained(
       "onnx-community/Kokoro-82M-v1.0-ONNX",
       {

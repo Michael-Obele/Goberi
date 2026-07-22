@@ -1,40 +1,35 @@
 <script lang="ts">
-  import { Play, Pause, Square, LoaderCircle } from "@lucide/svelte";
-  import {
-    onStateChange,
-    onProgress,
-    onModelLoadProgress,
-    getModelStatus,
-    loadModel,
-    speak,
-    pause,
-    resume,
-    stop,
-    formatTime,
-    type PlaybackState,
-    type ProgressInfo,
-  } from "../../lib/audio-manager";
+  import { Play, Pause, Square, LoaderCircle, RefreshCw } from "@lucide/svelte";
+  import { onDestroy } from "svelte";
+  import { TTSClient, type ClientState } from "../../lib/tts-client";
 
   // ── State ────────────────────────────────────────────────
-  let playbackState = $state<PlaybackState>("idle");
-  let progress = $state<ProgressInfo>({
-    currentTime: 0,
-    duration: 0,
-    percent: 0,
-    remaining: 0,
-  });
-  let modelLoadPct = $state(0);
-  let modelDownloading = $state(false);
-  let modelReady = $state(false);
-  let speed = $state(1.0);
+  // Note: we deliberately do NOT name this `state` — that would shadow
+  // the Svelte 5 `$state` rune and the compiler treats the variable
+  // itself as a store, which breaks reactivity.
+  // The `as ClientState` cast widens the inferred literal type to the
+  // full union so `kind === "playing"` etc. type-check in derived
+  // expressions. Svelte 5's $state rune does not accept type args.
+  let ttsState: ClientState = $state({ kind: "idle" } as ClientState);
   let articleTitle = $state("Loading…");
   let pageText = $state("");
+  let speed = $state(1.0);
   let error = $state("");
 
-  // ── On mount ─────────────────────────────────────────────
+  // The single TTS client for this popup lifetime. The underlying port
+  // connection keeps the service worker alive during generation.
+  const client = new TTSClient({
+    onState: (s) => {
+      ttsState = s;
+      error = s.kind === "error" ? s.message : "";
+    },
+  });
+
+  onDestroy(() => client.destroy());
+
+  // ── Page content ─────────────────────────────────────────
   $effect(() => {
     loadPageContent();
-    checkModelStatus();
   });
 
   async function loadPageContent() {
@@ -50,110 +45,90 @@
       const resp = await browser.tabs.sendMessage(tab.id, {
         type: "goberi:extract-content",
       });
-      articleTitle = (resp as any)?.title ?? "Unknown page";
-      pageText = (resp as any)?.text ?? "";
+      articleTitle = (resp as { title?: string })?.title ?? "Unknown page";
+      pageText = (resp as { text?: string })?.text ?? "";
     } catch {
       articleTitle = "Cannot access this page";
       pageText = "";
     }
   }
 
-  /** Poll for model status persisted by background.ts. */
-  async function checkModelStatus() {
-    const status = await getModelStatus();
-    if (status.status === "downloading") {
-      modelDownloading = true;
-      modelLoadPct = status.percent;
-      // Keep polling while downloading
-      const iv = setInterval(async () => {
-        const s = await getModelStatus();
-        if (s.status === "ready") {
-          modelDownloading = false;
-          modelReady = true;
-          clearInterval(iv);
-        } else if (s.status === "downloading") {
-          modelLoadPct = s.percent;
-        } else if (s.status === "error") {
-          modelDownloading = false;
-          clearInterval(iv);
-        }
-      }, 600);
-    } else if (status.status === "ready") {
-      modelReady = true;
-    }
-  }
-
-  // ── Subscribe to audio manager events ───────────────────
-  $effect(() => {
-    const unsubState = onStateChange((s) => {
-      playbackState = s;
-      if (s === "idle") {
-        progress = { currentTime: 0, duration: 0, percent: 0, remaining: 0 };
-      }
-    });
-    const unsubProgress = onProgress((p) => {
-      progress = p;
-    });
-    const unsubLoad = onModelLoadProgress((p) => {
-      modelLoadPct = p.percent;
-    });
-    return () => {
-      unsubState();
-      unsubProgress();
-      unsubLoad();
-    };
-  });
-
-  // ── Derived ──────────────────────────────────────────────
-  let isPlaying = $derived(playbackState === "playing");
-  let isPaused = $derived(playbackState === "paused");
-  let isLoading = $derived(
-    playbackState === "loading-model" || playbackState === "generating",
+  // ── Derived UI bits ──────────────────────────────────────
+  let isPlaying = $derived(ttsState.kind === "playing");
+  let isPaused = $derived(ttsState.kind === "paused");
+  let isGenerating = $derived(ttsState.kind === "generating");
+  let isLoadingModel = $derived(ttsState.kind === "loading-model");
+  let isBusy = $derived(
+    isLoadingModel || isGenerating || ttsState.kind === "connecting",
   );
-  let isIdle = $derived(playbackState === "idle");
-  let showProgress = $derived(!isIdle || modelDownloading);
+  let modelReady = $derived(
+    ttsState.kind === "model-ready" ||
+      isPlaying ||
+      isPaused ||
+      isGenerating ||
+      ttsState.kind === "done",
+  );
 
-  let statusText = $derived.by(() => {
-    switch (playbackState) {
+  /** "Downloading 42%", "Playing 5 / 27", etc. */
+  let progressLabel = $derived.by(() => {
+    switch (ttsState.kind) {
       case "loading-model":
-        return modelLoadPct > 0
-          ? `Downloading model… ${Math.round(modelLoadPct)}%`
-          : "Loading model…";
+        return `Downloading model… ${Math.round(ttsState.percent)}%`;
       case "generating":
-        return "Generating speech…";
+        return `Generating ${ttsState.current} / ${ttsState.total}…`;
       case "playing":
+        return `Playing ${ttsState.current} / ${ttsState.total}`;
       case "paused":
-        return `${formatTime(progress.currentTime)} / ${formatTime(progress.duration)}`;
+        return `Paused at ${ttsState.current} / ${ttsState.total}`;
+      case "done":
+        return "Done";
       default:
-        if (modelDownloading) return `Preparing… ${Math.round(modelLoadPct)}%`;
-        if (modelReady) return "";
         return "";
     }
   });
-  let timeRemaining = $derived(
-    isPlaying || isPaused ? formatTime(progress.remaining) : "",
-  );
+
+  let progressSentence = $derived.by(() => {
+    if (
+      ttsState.kind === "generating" ||
+      ttsState.kind === "playing" ||
+      ttsState.kind === "paused"
+    ) {
+      return ttsState.sentence;
+    }
+    return "";
+  });
+
+  let progressPct = $derived.by(() => {
+    if (ttsState.kind === "loading-model") return ttsState.percent;
+    if (
+      ttsState.kind === "playing" ||
+      ttsState.kind === "paused" ||
+      ttsState.kind === "generating"
+    ) {
+      return (ttsState.current / Math.max(1, ttsState.total)) * 100;
+    }
+    return 0;
+  });
+
+  let isProgressBarModel = $derived(ttsState.kind === "loading-model");
 
   // ── Actions ──────────────────────────────────────────────
-  async function togglePlay() {
+  function handlePlay() {
     if (isPlaying) {
-      pause();
+      client.pause();
     } else if (isPaused) {
-      resume();
+      client.resume();
     } else if (pageText) {
-      error = "";
-      try {
-        await loadModel();
-        await speak(pageText, "af_heart", speed);
-      } catch (e) {
-        error = `Failed: ${(e as Error).message}`;
-        stop();
-      }
+      client.speak(pageText, "af_heart", speed);
     }
   }
 
   function handleStop() {
-    stop();
+    client.stop();
+  }
+
+  function handleRetry() {
+    if (pageText) client.speak(pageText, "af_heart", speed);
   }
 </script>
 
@@ -164,16 +139,17 @@
       <h1 class="m-0 text-lg font-bold text-text">Goberi</h1>
       <span class="text-[10px] italic text-muted">The ear that reads</span>
     </div>
-    <!-- Model status badge -->
-    {#if modelReady}
+    {#if isLoadingModel}
+      <span
+        class="text-[10px] px-1.5 py-0.5 rounded-full bg-primary-subtle text-warning font-medium"
+      >
+        {Math.round(ttsState.kind === "loading-model" ? ttsState.percent : 0)}%
+      </span>
+    {:else if modelReady}
       <span
         class="text-[10px] px-1.5 py-0.5 rounded-full bg-primary-subtle text-primary font-medium"
       >
         Ready
-      </span>
-    {:else if modelDownloading}
-      <span class="text-[10px] px-1.5 py-0.5 rounded-full bg-primary-subtle text-warning font-medium">
-        {Math.round(modelLoadPct)}%
       </span>
     {/if}
   </header>
@@ -185,21 +161,21 @@
     <p class="m-0 text-xs text-text-secondary truncate">{articleTitle}</p>
   </section>
 
-  <!-- Progress bar (visible during playback or model download) -->
-  {#if showProgress}
+  <!-- Progress bar -->
+  {#if isLoadingModel || isGenerating || isPlaying || isPaused}
     <div class="mb-3">
       <div class="w-full h-1 bg-border-light rounded-full overflow-hidden">
         <div
           class="h-full rounded-full transition-[width] duration-200 ease-linear"
-          class:bg-primary={!modelDownloading}
-          class:bg-warning={modelDownloading}
-          style="width: {modelDownloading ? modelLoadPct : progress.percent}%"
+          class:bg-primary={!isProgressBarModel}
+          class:bg-warning={isProgressBarModel}
+          style="width: {progressPct}%"
         ></div>
       </div>
-      <div class="flex justify-between mt-1 text-[10px] text-muted">
-        <span>{statusText}</span>
-        {#if timeRemaining}
-          <span>{timeRemaining} left</span>
+      <div class="mt-1 text-[10px] text-muted truncate">
+        <span>{progressLabel}</span>
+        {#if progressSentence}
+          <span class="text-text-secondary">— "{progressSentence}"</span>
         {/if}
       </div>
     </div>
@@ -208,7 +184,6 @@
   <!-- Controls -->
   <section class="flex flex-col gap-3">
     <div class="flex justify-center gap-4">
-      <!-- Play/Pause button -->
       <button
         class="flex items-center justify-center w-12 h-12 rounded-full border-none cursor-pointer transition-all duration-200 disabled:opacity-30 disabled:cursor-not-allowed shadow-lg"
         class:bg-primary={!isPlaying}
@@ -217,11 +192,11 @@
         class:hover:bg-primary-hover={!isPlaying}
         class:hover:scale-105={!isPlaying}
         class:active:scale-95={true}
-        onclick={togglePlay}
-        disabled={!pageText && isIdle}
+        onclick={handlePlay}
+        disabled={(!pageText && !isPaused && !isPlaying) || isBusy}
         aria-label={isPlaying ? "Pause" : isPaused ? "Resume" : "Play"}
       >
-        {#if isLoading}
+        {#if isBusy}
           <LoaderCircle size={22} class="animate-spin" />
         {:else if isPlaying}
           <Pause size={22} />
@@ -230,11 +205,10 @@
         {/if}
       </button>
 
-      <!-- Stop button -->
       <button
         class="flex items-center justify-center w-12 h-12 rounded-full border-none cursor-pointer transition-all duration-200 bg-btn-stop text-btn-stop-text hover:bg-btn-stop-hover hover:scale-105 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed shadow-lg"
         onclick={handleStop}
-        disabled={isIdle || isLoading}
+        disabled={!isPlaying && !isPaused && !isGenerating}
         aria-label="Stop"
       >
         <Square size={18} />
@@ -244,32 +218,35 @@
     <!-- Speed slider -->
     <div class="flex flex-col gap-1.5">
       <div class="flex justify-between items-center">
-        <label for="speed-slider" class="text-xs text-muted"
-          >Speed</label
-        >
+        <label for="speed-slider" class="text-xs text-muted">Speed</label>
         <span class="text-xs font-medium text-text-secondary"
           >{speed.toFixed(1)}x</span
         >
       </div>
-      <div class="relative">
-        <input
-          id="speed-slider"
-          type="range"
-          min="0.5"
-          max="2.0"
-          step="0.1"
-          bind:value={speed}
-          class="w-full accent-primary appearance-none h-1 rounded-full bg-border-light outline-none cursor-pointer
-            [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:shadow-md
-            [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:bg-primary [&::-moz-range-thumb]:shadow-md"
-        />
-      </div>
+      <input
+        id="speed-slider"
+        type="range"
+        min="0.5"
+        max="2.0"
+        step="0.1"
+        bind:value={speed}
+        class="w-full accent-primary appearance-none h-1 rounded-full bg-border-light outline-none cursor-pointer
+          [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3.5 [&::-webkit-slider-thumb]:h-3.5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-primary [&::-webkit-slider-thumb]:shadow-md
+          [&::-moz-range-thumb]:w-3.5 [&::-moz-range-thumb]:h-3.5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-none [&::-moz-range-thumb]:bg-primary [&::-moz-range-thumb]:shadow-md"
+      />
     </div>
 
-    <!-- Error display -->
     {#if error}
-      <div class="p-2 rounded-md bg-primary-subtle border border-error/20">
+      <div
+        class="p-2 rounded-md bg-primary-subtle border border-error/20 flex flex-col gap-1.5"
+      >
         <p class="m-0 text-xs text-error">{error}</p>
+        <button
+          class="self-start flex items-center gap-1 text-[10px] text-primary hover:text-primary-hover cursor-pointer bg-transparent border-none p-0"
+          onclick={handleRetry}
+        >
+          <RefreshCw size={10} /> Retry
+        </button>
       </div>
     {/if}
   </section>
