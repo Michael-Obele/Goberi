@@ -118,10 +118,10 @@ This is a browser extension, not a web app. SvelteKit is designed for full web a
 
 ### TTS Engine
 
-| Layer             | Quality                       | Download | Offline | When Used                              |
-| ----------------- | ----------------------------- | -------- | ------- | -------------------------------------- |
-| Kokoro-82M (ONNX) | ⭐⭐⭐⭐⭐                    | ~86MB    | ✅      | Default (all platforms)                |
-| Web Speech API    | ⭐ (Linux) / ⭐⭐⭐⭐ (macOS) | 0MB      | ✅      | Fallback / macOS preferred             |
+| Layer             | Quality                       | Download | Offline | When Used                  |
+| ----------------- | ----------------------------- | -------- | ------- | -------------------------- |
+| Kokoro-82M (ONNX) | ⭐⭐⭐⭐⭐                    | ~86MB    | ✅      | Default (all platforms)    |
+| Web Speech API    | ⭐ (Linux) / ⭐⭐⭐⭐ (macOS) | 0MB      | ✅      | Fallback / macOS preferred |
 
 Kokoro is the default. Web Speech API is a lighter alternative on macOS where built-in voices are good.
 
